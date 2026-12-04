@@ -104,6 +104,13 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("verify-station", help="third-party verify exported station directory")
     rp.add_argument("bundle_dir")
 
+    rt = sub.add_parser("recon-trace", help="trace the source evidence that changed a reconsideration conclusion by case number")
+    rt.add_argument("--case-no", required=True, help="docket number or original case number")
+    rt.add_argument("--root", default="runs/reconsideration", help="reconsideration run root with registry.json")
+
+    rv = sub.add_parser("recon-verify", help="verify a published reconsideration decision document against the hash chain")
+    rv.add_argument("--decision", required=True, help="path to a DEC-*.public.json decision document")
+
     sp = sub.add_parser("serve", help="run optional local JSON HTTP API")
     sp.add_argument("--cases-root", default="runs/http-cases")
     sp.add_argument("--host", default="127.0.0.1")
@@ -170,6 +177,32 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "verify-station":
         print_json(verify_station_bundle(args.bundle_dir))
+        return 0
+
+    if args.command == "recon-trace":
+        from .reconsideration import trace_source_change
+
+        try:
+            trace = trace_source_change(args.case_no, root=args.root)
+        except KeyError as exc:
+            print_json({"ok": False, "error": str(exc)})
+            return 2
+        print_json(trace)
+        return 0
+
+    if args.command == "recon-verify":
+        from .reconsideration import DecisionVerificationError, ReconsiderationRoom
+
+        decision_path = Path(args.decision).resolve()
+        # <case_dir>/recon/decisions/DEC-*.public.json
+        case_dir = decision_path.parents[2]
+        room = ReconsiderationRoom(case_dir)
+        try:
+            report = room.verify_published_decision(decision_path)
+        except DecisionVerificationError as exc:
+            print_json({"authentic": False, "error": str(exc), "document": str(decision_path)})
+            return 2
+        print_json(report)
         return 0
 
     # Commands requiring a review desk.

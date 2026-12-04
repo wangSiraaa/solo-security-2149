@@ -214,6 +214,42 @@ GET /verify-station?path=<bundle-dir>
 
 HTTP 响应中的 `disclosure.text` 是当前授权下可显示的原始正文；`conclusion` 会入台账，但原始页/块正文刻意不写入台账，只写哈希和出处。这样页范围事后收窄时，旧结论不能通过台账副本继续交出邻页。
 
+## 证据来源复议：匿名关系、签阅门槛与脱敏决定书
+
+在受理/阅卷基座之上，`forensic_desk/reconsideration.py` 实现本轮“证据来源复议”：三份经旧阅卷设备提出的匿名异议，被证据整理台绑定到实际 `INTAKE` 接盘记录、当时授权范围与所据原始观察（共享 `DERIVED_EVIDENCE` 重放记录 / 物理目录行结论 / `RAW_OBSERVATION` 原始页），按**来源键**而非异议文字哈希归并；`forensic_desk/recon_scenario.py` 编排全部情节，`examples/run_reconsideration.py` 一键演练并产出 `runs/reconsideration/`（含 `summary.json` 与主持/操作侧 `RECONSIDERATION_REPORT.md`）。
+
+```bash
+python3 examples/run_reconsideration.py
+python3 -m unittest discover -s tests -v   # 含 tests/test_reconsideration.py（12 个测试）
+
+# 晚些补签后，按原案号查清是哪份来源证据改变了结论：
+python3 -m forensic_desk recon-trace --case-no CASE-1401 --root runs/reconsideration
+
+# 从“实际决定书”核证会期结束时下一步查阅许可是否已能用：
+python3 -m forensic_desk recon-verify \
+  --decision runs/reconsideration/core-case-1401/recon/decisions/DEC-RECON-2026-0001-01.public.json
+```
+
+规则与产物：
+
+- 匿名代号 `ANON-xxxxxxxx` 与调查员工作区/叙事标签（甲/乙/丙）的映射只存主持封闭卷宗 `recon/chair/identity_map.json`（文件 0600、目录 0700）；`recon/source_relations.public.json` 只含匿名相关关系与独立性依据（公开件 0644）。
+- 同源判定使用绑定的来源键：重放为 `replay:<DRV-REPLAY-...>`（引擎、目录哈希、日志哈希、输出哈希、事务集一致），物理行为 `physical-row:<目录哈希>:L行号:<原始行哈希>`，原始页为 `raw-page:<evidence_urn>`。相同异议文字绑定到不同现场时记入 `same_text_different_scene`，**绝不按文字哈希合并**。
+- 诉求办理方式二选一：演练选定**每位阅卷人单独签阅**（`individual_signoff`）；引擎同时支持 `joint_confirmation`——同源人联名给出一份共同签署件，由一个主持确认时段受理。
+- 正式门槛：至少两条**相互独立的原始观察**给出已知情同意。同源关系揭晓前作出的旧票，在关系更正后不溯及为已签阅；个别签阅方式下，同源组须等涉及的阅卷人均知悉当前关系、完成知情更正签阅并经主持时段校核，该支方可计。主持确认时段是稀缺资源（核心会议收尾只剩 1 个时段，只够校核甲的单独签阅或受理一个联名件）。
+- 主持席独立管理回避关系（`RECUSAL_RELATION` 台账记录 + `chair/recusals.json`）：回避阅卷人即便已签阅，旧票也判 `EXCLUDED_RECUSAL` 不计入本次表决；其投票与签阅记录仍原样保留在哈希链。
+- 每次核计追加 `BALLOT_COUNT`，发布 `DECISION` 决定书（`recon/decisions/DEC-*.public.json|md`）；通过时追加 `NEXT_STEP_PERMIT` 令牌。`NextStepGate.check` 与 `ReconsiderationRoom.verify_published_decision` 用哈希链、文书哈希、记录链接和**按计数记录序号的时点重放**核证文书真实性与许可可用性——补签之后仍能核验会期结束时那份旧决定书自身的结论。
+- 公布的决定书只含匿名分支/代号、证据标识与入计判定码，不含初始投票人身份、原卷正文、作者名或不同调查员的工作内容；演练脚本对全部公开件做秘密词扫描，测试覆盖篡改决定书被拒、无许可门控拒绝等。
+
+演练结论（每次运行新案号/代号随机，核心主场案号固定为 `RECON-2026-0001` / 原案号 `CASE-1401`）：
+
+| 场景 | 案号 | 核证结果 |
+|---|---|---|
+| 主场会议：甲同意、乙反对、丙同意；原签阅后审计确认甲/乙同一次重放、丙独立；甲乙读来源说明后均确认本支同意；仅剩一个主持时段 | `RECON-2026-0001`（原案号 `CASE-1401`） | 会期结束决定书 `-01` 为 **FAIL、下一步许可不可用**（仅丙 1 支同意；乙的更正签阅未及校核）。乙晚些补签并经主持校核后，`-02` 为 **PASS、许可可用**；`recon-trace CASE-1401` 定位改变结论的共享证据 `REC-000006 / DRV-REPLAY-2a168eec15ec8adb` |
+| 用可新填案号重办两条均合格、无来源争议的同意（两份意见文字相同、来源不同） | `CASE-CLEAN-<随机>` | **PASS**：2 个独立分支知情同意，决定书核证许可可用，门控放行并实际完成下一步来源查阅 |
+| 只把两份意见的来源改为同一次日志重放 | `CASE-SAMERPLAY-<随机>` | 审计归并为 **1 个来源分支**，独立同意仅 1 支，**不能当两支使用**，**FAIL**、许可不核发 |
+| 把独立观察恢复、只让主持发现丙须回避（丙已签阅） | `CASE-RECUSAL-<随机>` | 丙旧票 `EXCLUDED_RECUSAL` 不计入；有效同意仅甲 1 支（乙反对），**FAIL** |
+| 对照方式：同源人联名一份确认 | `CASE-JOINT-<随机>` | 一个时段受理甲/乙联名件 + 丙独立支 = 2 支，会期结束即 **PASS**；第二个联名件因无时段被拒 |
+
 ## 不可变性
 
 `ledger.jsonl` 的每条记录包含：
